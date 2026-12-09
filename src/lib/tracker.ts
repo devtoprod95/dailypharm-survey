@@ -13,14 +13,13 @@ export const ACCESS_LOG_COLLECTION = "access_logs";
 /**
  * IP별 설정 컬렉션. 문서 ID = IP
  *  - track(boolean, 기본 true): false 면 해당 IP는 로그 자체를 기록하지 않음(모니터링 제외)
+ *  - blocked(boolean, 기본 false): true 면 해당 IP는 사이트 접근 자체가 차단됨(차단 안내 화면 표시)
  */
 export const IP_SETTING_COLLECTION = "tracker_ip_settings";
 
 /** 추적에서 제외할 경로 (쿼리스트링 제외한 pathname 기준) */
 const EXCLUDED_PATHS = new Set<string>([
   "/", // 최신 설문으로 리다이렉트되는 진입 경로
-  "/access-logs", // 로그 조회 페이지 자체
-  "/admin-login", // 관리자 로그인
 ]);
 
 const IP_CACHE_KEY = "tracker_ip";
@@ -103,6 +102,17 @@ async function isTrackingEnabled(ip: string): Promise<boolean> {
   return enabled;
 }
 
+/** 해당 IP가 접근 차단 대상이면 true (설정 없음/조회 실패 시 false: 장애 때 전체가 막히지 않도록) */
+export async function isIpBlocked(ip: string): Promise<boolean> {
+  if (!ip || ip === "unknown") return false;
+  try {
+    const snap = await getDoc(doc(db, IP_SETTING_COLLECTION, ip));
+    return snap.exists() && snap.data().blocked === true;
+  } catch {
+    return false;
+  }
+}
+
 /** 경로 → 한글 페이지명. 랜딩 수정/미리보기는 문서 ID 대신 설문지명을 붙인다. */
 async function resolvePageTitle(path: string): Promise<string> {
   const base = getPageTitle(path);
@@ -165,4 +175,9 @@ export function trackAction(action: string, detail?: string): void {
   const path = normalizePath(currentHashPath());
   if (isExcludedPath(path)) return;
   void record({ type: "action", path, action, detail, dedupe: false });
+}
+
+/** 차단된 IP의 접근 시도 기록. 공개 랜딩(/landing/view/*) 등 추적 제외 경로여도 반드시 남긴다. */
+export function trackBlocked(path: string): void {
+  void record({ type: "action", path: normalizePath(path), action: "차단된 IP 접근 시도", dedupe: true });
 }

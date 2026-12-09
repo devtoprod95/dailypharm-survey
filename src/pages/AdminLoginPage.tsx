@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Card, Input, Typography } from "antd";
 import { setAccessAuthed } from "../lib/accessAuth";
+import { trackAction } from "../lib/tracker";
 
 const { Text } = Typography;
 const PASSWORD = import.meta.env.VITE_ACCESS_LOG_PASSWORD as string | undefined;
@@ -14,10 +15,12 @@ export default function AdminLoginPage() {
 
   const submit = () => {
     if (!PASSWORD) {
+      trackAction("관리자 로그인 실패", "환경변수 미설정");
       setError("VITE_ACCESS_LOG_PASSWORD 환경변수가 설정되지 않았습니다.");
       return;
     }
     if (value !== PASSWORD) {
+      trackAction("관리자 로그인 실패", "비밀번호 불일치"); // 입력한 비밀번호는 기록하지 않는다
       setError("비밀번호가 올바르지 않습니다.");
       return;
     }

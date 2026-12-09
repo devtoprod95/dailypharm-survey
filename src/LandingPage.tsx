@@ -1,11 +1,13 @@
 import { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { db } from "./lib/firebase";
-import { collection, query, orderBy, limit, getDocs } from "firebase/firestore";
+import { collection, query, orderBy, getDocs } from "firebase/firestore";
+import { isDeleted } from "./lib/softDelete";
 
 export default function LandingPage() {
   const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError]     = useState<string | null>(null);
+  const [isEmpty, setIsEmpty] = useState(false);
   // 💡 무한 루프 방지용 확실한 안전장치 (strict mode 등에서 두 번 실행 차단)
   const isFetched = useRef(false); 
 
@@ -17,11 +19,13 @@ export default function LandingPage() {
     const redirectToLatestSurvey = async () => {
       try {
         const surveyRef = collection(db, "survey_list");
-        const q = query(surveyRef, orderBy("created_at", "desc"), limit(1));
+        const q = query(surveyRef, orderBy("created_at", "desc"));
         const querySnapshot = await getDocs(q);
 
-        if (!querySnapshot.empty) {
-          const latestDoc = querySnapshot.docs[0];
+        // 삭제 처리된 문서는 건너뛰고 가장 최신 문서를 고른다.
+        const latestDoc = querySnapshot.docs.find((d) => !isDeleted(d.data()));
+
+        if (latestDoc) {
           
           // 💡 문서의 Firestore ID를 사용하여 /landing/:id 형태로 이동
           const latestId = latestDoc.id;
@@ -33,7 +37,7 @@ export default function LandingPage() {
             setError("최신 설문지의 고유 ID(문서 ID)가 유효하지 않습니다.");
           }
         } else {
-          setError("파이어베이스 'survey_list' 컬렉션에 등록된 문서가 하나도 없습니다.");
+          setIsEmpty(true);
         }
       } catch (err) {
         console.error("최신 랜딩 페이지 로드 중 오류 발생:", err);
@@ -46,7 +50,16 @@ export default function LandingPage() {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-white p-6">
-      {error ? (
+      {isEmpty ? (
+        <div className="text-center box-border max-w-sm">
+          <p className="text-gray-800 font-bold text-[18px] break-keep mb-2">
+            현재 진행 중인 신청 페이지가 없습니다
+          </p>
+          <p className="text-gray-500 text-[14px] break-keep">
+            새로운 신청이 열리면 이곳에서 안내해 드리겠습니다.
+          </p>
+        </div>
+      ) : error ? (
         <div className="text-center box-border max-w-sm">
           <p className="text-red-500 font-bold text-[16px] break-keep mb-3">
             ❌ {error}

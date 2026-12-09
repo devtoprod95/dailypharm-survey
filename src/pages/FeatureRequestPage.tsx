@@ -1,5 +1,9 @@
 import { useEffect, useState, useCallback } from "react";
 import { trackAction } from "../lib/tracker";
+import { isDeleted, softDelete } from "../lib/softDelete";
+import { formatDateTime } from "../lib/formatDate";
+import { useShowDeleted } from "../components/ShowDeletedToggle";
+import { useIsMobile } from "../lib/useIsMobile";
 import { db } from "../lib/firebase";
 import {
   collection, addDoc, getDocs, query, orderBy, serverTimestamp, deleteDoc, doc,
@@ -35,6 +39,7 @@ interface FeatureRequest {
   client_id?: string;
   ip?: string;
   created_at?: any;
+  deleted_at?: any;
 }
 
 // ─── 브라우저 고유 ID (본인 글 판별용) ──────────────────────────
@@ -74,6 +79,8 @@ function FeatureRequestContent() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const clientId = getClientId();
+  const isMobile = useIsMobile();
+  const { showDeleted, toggle: showDeletedToggle, isAdmin } = useShowDeleted();
 
   // ─── 목록 로드 ──────────────────────────────────────────────
   const fetchList = useCallback(async () => {
@@ -82,19 +89,19 @@ function FeatureRequestContent() {
       const snap = await getDocs(
         query(collection(db, COLLECTION), orderBy("created_at", "desc"))
       );
-      setList(snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) })) as FeatureRequest[]);
+      setList((snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) })) as FeatureRequest[]).filter((r) => showDeleted || !isDeleted(r)));
     } catch (e) {
       // 정렬 인덱스 등 문제 시 정렬 없이 재시도
       try {
         const snap = await getDocs(collection(db, COLLECTION));
-        setList(snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) })) as FeatureRequest[]);
+        setList((snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) })) as FeatureRequest[]).filter((r) => showDeleted || !isDeleted(r)));
       } catch {
         msg.error("목록을 불러오지 못했습니다.");
       }
     } finally {
       setLoading(false);
     }
-  }, [msg]);
+  }, [msg, showDeleted]);
 
   useEffect(() => {
     fetchList();
@@ -139,13 +146,26 @@ function FeatureRequestContent() {
 
   const handleDelete = async (id: string, title: string) => {
     try {
-      await deleteDoc(doc(db, COLLECTION, id));
+      await softDelete(doc(db, COLLECTION, id));
       trackAction("건의 삭제", title);
       msg.success("삭제되었습니다.");
       fetchList();
     } catch (e) {
       console.error(e);
       msg.error("삭제에 실패했습니다.");
+    }
+  };
+
+  // 영구 삭제(관리자 전용, 이미 소프트 삭제된 건의만). 복구할 수 없다.
+  const handleHardDelete = async (id: string, title: string) => {
+    try {
+      await deleteDoc(doc(db, COLLECTION, id));
+      trackAction("건의 영구 삭제", title);
+      msg.success("영구 삭제되었습니다.");
+      fetchList();
+    } catch (e) {
+      console.error(e);
+      msg.error("영구 삭제에 실패했습니다.");
     }
   };
 
@@ -162,12 +182,12 @@ function FeatureRequestContent() {
         </Paragraph>
 
         <Form form={form} layout="vertical" onFinish={handleSubmit} initialValues={{ type: "feature" }}>
-          <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } } as any} wrap>
+          {/* 유형 / 작성자: PC 2열, 모바일 1열 */}
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "180px 1fr", columnGap: 16 }}>
             <Form.Item
               name="type"
               label="유형"
               rules={[{ required: true, message: "유형을 선택해주세요." }]}
-              style={{ minWidth: 180 }}
             >
               <Select>
                 {Object.entries(REQUEST_TYPES).map(([key, { label }]) => (
@@ -179,11 +199,10 @@ function FeatureRequestContent() {
             <Form.Item
               name="author"
               label="작성자 (선택)"
-              style={{ minWidth: 220, flex: 1 }}
             >
               <Input placeholder="이름 또는 닉네임 (미입력 시 익명)" maxLength={30} />
             </Form.Item>
-          </Space>
+          </div>
 
           <Form.Item
             name="title"
@@ -227,9 +246,12 @@ function FeatureRequestContent() {
       {/* 목록 */}
       <Card variant="borderless" className="shadow-sm">
         <Space wrap style={{ justifyContent: "space-between", width: "100%", marginBottom: 16 }}>
-          <Title level={4} style={{ margin: 0 }}>
-            접수된 요청 <Text type="secondary" style={{ fontSize: 14 }}>({list.length})</Text>
-          </Title>
+          <Space size={16} wrap>
+            <Title level={4} style={{ margin: 0 }}>
+              접수된 요청 <Text type="secondary" style={{ fontSize: 14 }}>({list.length})</Text>
+            </Title>
+            {showDeletedToggle}
+          </Space>
           <Button
             icon={<RefreshCw size={14} className={loading ? "animate-spin" : ""} />}
             onClick={fetchList}
@@ -253,8 +275,9 @@ function FeatureRequestContent() {
                   key={item.id}
                   style={{
                     display: "flex",
+                    flexDirection: isMobile ? "column" : "row",
                     justifyContent: "space-between",
-                    alignItems: "flex-start",
+                    alignItems: isMobile ? "stretch" : "flex-start",
                     gap: 12,
                     padding: "16px 4px",
                     borderBottom: "1px solid #f0f0f0",
@@ -264,6 +287,7 @@ function FeatureRequestContent() {
                     <Space size={8} wrap style={{ marginBottom: 8 }}>
                       <Tag color={typeInfo.color} style={{ margin: 0 }}>{typeInfo.label}</Tag>
                       <span style={{ fontWeight: 600 }}>{item.title}</span>
+                      {isDeleted(item) && <Tag color="red" style={{ margin: 0 }}>삭제됨</Tag>}
                     </Space>
                     <div
                       className="fr-content"
@@ -273,7 +297,7 @@ function FeatureRequestContent() {
                     <Text type="secondary" style={{ fontSize: 12 }}>
                       작성자: {item.author || "익명"}
                       {"  ·  "}
-                      {item.created_at?.toDate?.()?.toLocaleString() || "방금 전"}
+                      {formatDateTime(item.created_at, "방금 전")}
                     </Text>
                     <div style={{ marginTop: 4, fontSize: 11, color: "#bfbfbf", wordBreak: "break-all" }}>
                       IP: {item.ip || "-"}
@@ -286,17 +310,37 @@ function FeatureRequestContent() {
                       )}
                     </div>
                   </div>
-                  {item.client_id && item.client_id === clientId && (
-                    <Popconfirm
-                      title="삭제하시겠습니까?"
-                      description="삭제된 건의는 복구할 수 없습니다."
-                      onConfirm={() => handleDelete(item.id, item.title)}
-                      okText="삭제"
-                      cancelText="취소"
-                      okButtonProps={{ danger: true }}
-                    >
-                      <Button danger type="text" size="small" icon={<Trash2 size={14} />} />
-                    </Popconfirm>
+                  {(isAdmin || (item.client_id && item.client_id === clientId && !isDeleted(item))) && (
+                    <div style={isMobile
+                      ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }
+                      : { display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end" }}>
+                      {item.client_id && item.client_id === clientId && !isDeleted(item) && (
+                        <Popconfirm
+                          title="삭제하시겠습니까?"
+                          description="삭제 처리되며, 관리자만 삭제된 항목 보기로 확인할 수 있습니다."
+                          onConfirm={() => handleDelete(item.id, item.title)}
+                          okText="삭제"
+                          cancelText="취소"
+                          okButtonProps={{ danger: true }}
+                        >
+                          {isMobile
+                            ? <Button danger block size="large" icon={<Trash2 size={14} />}>삭제</Button>
+                            : <Button danger type="text" size="small" icon={<Trash2 size={14} />} />}
+                        </Popconfirm>
+                      )}
+                      {isAdmin && (
+                        <Popconfirm
+                          title="영구 삭제하시겠습니까?"
+                          description="복구할 수 없습니다."
+                          onConfirm={() => handleHardDelete(item.id, item.title)}
+                          okText="영구 삭제"
+                          cancelText="취소"
+                          okButtonProps={{ danger: true }}
+                        >
+                          <Button danger type="primary" block={isMobile} size={isMobile ? "large" : "small"} icon={<Trash2 size={14} />}>영구 삭제</Button>
+                        </Popconfirm>
+                      )}
+                    </div>
                   )}
                 </div>
               );

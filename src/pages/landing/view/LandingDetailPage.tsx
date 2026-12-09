@@ -3,6 +3,7 @@ import { trackAction } from "../../../lib/tracker";
 import { useParams, useNavigate } from "react-router-dom";
 import { db } from "../../../lib/firebase"; 
 import { collection, doc, getDoc, addDoc, serverTimestamp } from "firebase/firestore";
+import { isDeleted } from "../../../lib/softDelete";
 
 // --- 기본 fallback 설정 체계 보정 ---
 const INITIAL_CONFIG = {
@@ -84,7 +85,7 @@ export default function LandingDetailPage() {
         const docRef = doc(db, "survey_list", id);
         const docSnap = await getDoc(docRef);
 
-        if (docSnap.exists()) {
+        if (docSnap.exists() && !isDeleted(docSnap.data())) {
           const rawData = docSnap.data();
           
           const mergedData = {

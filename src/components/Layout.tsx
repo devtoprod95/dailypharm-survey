@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import Header from './Header';
 import Footer from './Footer';
+import MobileTabBar from './MobileTabBar';
 import { ArrowUpIcon, ArrowDownIcon } from '@heroicons/react/24/outline';
 
 interface LayoutProps {
@@ -64,7 +65,7 @@ const Layout = ({ children }: LayoutProps) => {
     };
 
     return (
-        <div className="min-h-screen flex flex-col bg-white relative">
+        <div className="layout-root min-h-screen flex flex-col bg-white relative">
             <Header /> 
             
             <main className="flex-grow">
@@ -72,7 +73,7 @@ const Layout = ({ children }: LayoutProps) => {
             </main>
             
             {/* 플로팅 버튼 영역 */}
-            <div className="fixed bottom-4 right-4 sm:bottom-8 sm:right-8 flex flex-col gap-3 z-50">
+            <div className="scroll-fab fixed right-4 sm:right-8 flex flex-col gap-3 z-40">
                 {showScrollTop && (
                     <button
                         onClick={scrollToTop}
@@ -93,6 +94,7 @@ const Layout = ({ children }: LayoutProps) => {
             </div>
 
             <Footer />
+            <MobileTabBar />
         </div>
     );
 };

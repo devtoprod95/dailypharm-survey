@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { PhotoIcon, ArrowUpTrayIcon, CheckCircleIcon, ExclamationCircleIcon } from '@heroicons/react/24/outline';
 import { getGithubToken } from '../lib/firebase';
+import { trackAction } from '../lib/tracker';
 import LoadingOverlay from '../components/LoadingOverlay';
 
 export default function Deploy() {
@@ -49,10 +50,12 @@ export default function Deploy() {
         );
 
         if (res.ok) {
+          trackAction("대표 이미지 교체", file?.name);
           setStatus('success');
           setFile(null); // 파일 선택 초기화
           setTimeout(() => setStatus('idle'), 5000);
         } else {
+          trackAction("대표 이미지 교체 실패", file?.name);
           setStatus('error');
         }
       };
@@ -64,7 +67,7 @@ export default function Deploy() {
 
   return (
     /* flex와 min-h-screen을 추가하여 화면 정중앙에 배치 */
-    <div className="min-h-screen flex items-center justify-center p-8">
+    <div className="min-h-screen flex items-center justify-center p-4 sm:p-8">
       <LoadingOverlay
         open={status === 'loading'}
         message="이미지를 업로드하는 중..."

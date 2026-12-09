@@ -6,6 +6,7 @@ import { db, getGithubToken } from "../../../lib/firebase";
 import { Form, Input, Button, Card, Checkbox, Space, Typography, Divider, Row, Col, Upload, Image, Select, Radio, Tooltip } from "antd"; 
 import { ArrowLeft, Upload as UploadIcon, Plus, Trash2, GripVertical, Info } from "lucide-react"; 
 import LoadingOverlay from "../../../components/LoadingOverlay";
+import { isDeleted } from "../../../lib/softDelete";
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -91,7 +92,7 @@ export default function LandingFormPage() {
         if (id) {
           const docRef = doc(db, "survey_list", id);
           const docSnap = await getDoc(docRef);
-          if (docSnap.exists()) {
+          if (docSnap.exists() && !isDeleted(docSnap.data())) {
             const data = docSnap.data();
 
             // 기존 파베 데이터 중 고정 필드 2개를 제외한 나머지 커스텀 필드만 필터링 후 오름차순 정렬
@@ -589,6 +590,7 @@ export default function LandingFormPage() {
 
       {/* 플로팅 액션 버튼: 미리보기 + 저장 (컨텐츠 컨테이너(800px) 우측 끝에 고정, 화면을 따라다님) */}
       <div
+        className="form-fab"
         style={{
           position: "fixed",
           right: "max(20px, calc(50% - 380px))",

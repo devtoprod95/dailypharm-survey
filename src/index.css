@@ -72,3 +72,38 @@ body {
     padding: 16px 12px;
   }
 }
+
+/* ─── 모바일 하단 탭 + 플로팅 버튼 위치 ─── */
+:root {
+  --tabbar-h: 60px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+.mobile-tabbar {
+  height: calc(var(--tabbar-h) + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+}
+/* 스크롤 버튼: PC 는 하단 32px, 모바일은 탭 위 */
+.scroll-fab { bottom: 32px; }
+@media (max-width: 767px) {
+  /* 하단 탭에 내용이 가리지 않도록 여백 */
+  .layout-root { padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom)); }
+  .scroll-fab { bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 12px); right: 12px; }
+  .scroll-fab button { padding: 10px; }
+
+  /* 랜딩 작성 화면: 미리보기/저장 버튼을 탭 바로 위 전체 폭 바로 바꾼다 */
+  .form-fab {
+    left: 0 !important;
+    right: 0 !important;
+    bottom: calc(var(--tabbar-h) + var(--safe-bottom)) !important;
+    padding: 8px 12px;
+    background: rgba(255, 255, 255, 0.95);
+    border-top: 1px solid #e5e7eb;
+    gap: 8px !important;
+  }
+  .form-fab > *,
+  .form-fab > button { flex: 1; justify-content: center; }
+  .form-fab button { padding: 12px 0 !important; font-size: 15px !important; }
+  /* 액션 바가 있는 화면은 그만큼 여백과 스크롤 버튼 위치를 더 올린다 */
+  .layout-root:has(.form-fab) { padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 64px); }
+  .layout-root:has(.form-fab) .scroll-fab { bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 76px); }
+}
