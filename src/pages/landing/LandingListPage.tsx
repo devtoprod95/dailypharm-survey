@@ -68,8 +68,9 @@ export default function LandingListPage() {
     try {
       // 1. GitHub 이미지 삭제 (best-effort: 실패하면 계속할지 묻는다)
       setDeleteMsg("이미지를 삭제하는 중...");
+      let imagesSkipped = false;
       try {
-        await deleteImagesFromRepo(name);
+        imagesSkipped = !(await deleteImagesFromRepo(name));
       } catch (imgErr) {
         console.error("이미지 삭제 실패:", imgErr);
         setDeleting(false);
@@ -91,7 +92,9 @@ export default function LandingListPage() {
       await deleteDoc(doc(db, "survey_list", id));
 
       trackAction("랜딩 영구 삭제", name);
-      alert("영구 삭제되었습니다.");
+      alert(imagesSkipped
+        ? "영구 삭제되었습니다.\n[개발 모드] GitHub 저장소의 이미지는 삭제하지 않았습니다. (운영 저장소 보호)"
+        : "영구 삭제되었습니다.");
       setCurrentPage(1);
       fetchList();
     } catch (e) {

@@ -4,6 +4,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { db } from "../../../lib/firebase"; 
 import { collection, doc, getDoc, addDoc, serverTimestamp } from "firebase/firestore";
 import { isDeleted } from "../../../lib/softDelete";
+import { DEV_IMAGE_SRC, IS_DEV } from "../../../lib/devMode";
 
 // --- 기본 fallback 설정 체계 보정 ---
 const INITIAL_CONFIG = {
@@ -333,6 +334,10 @@ export default function LandingDetailPage() {
                   alt={`랜딩 이미지 ${idx + 1}`}
                   className="w-full h-auto block object-contain"
                   onLoad={idx === 0 ? () => setIsImageLoaded(true) : undefined}
+                  // 개발 모드: 로컬에 없는 이미지(운영에서만 배포된 이미지)는 개발용 이미지로 대체
+                  onError={IS_DEV ? (e) => {
+                    if (!e.currentTarget.src.endsWith(DEV_IMAGE_SRC)) e.currentTarget.src = DEV_IMAGE_SRC;
+                  } : undefined}
                   loading="eager"
                 />
               </section>

@@ -1,4 +1,5 @@
 import { getGithubToken } from "./firebase";
+import { IS_DEV } from "./devMode";
 
 const REPO_OWNER = "devtoprod95";
 const REPO_NAME = "dailypharm-survey";
@@ -15,10 +16,14 @@ const ASSETS_DIR = "public/assets";
  * - 삭제 대상 파일이 없으면 아무 작업도 하지 않는다.
  * - best-effort: 호출 측에서 실패를 흡수할 수 있도록 에러를 그대로 throw 한다.
  *
+ * - 개발 모드(dev)에서는 운영 저장소를 건드리지 않고 false 를 반환한다.
+ *
  * @param surveyName 설문지명(파일 접두어). 영문/숫자/_/- 로만 구성됨.
+ * @returns GitHub 저장소에 실제로 반영했으면 true (dev 라서 건너뛰면 false)
  */
-export async function deleteImagesFromRepo(surveyName: string): Promise<void> {
-  if (!surveyName) return;
+export async function deleteImagesFromRepo(surveyName: string): Promise<boolean> {
+  if (IS_DEV) return false;
+  if (!surveyName) return true;
 
   const token = await getGithubToken();
   const headers = {
@@ -33,7 +38,7 @@ export async function deleteImagesFromRepo(surveyName: string): Promise<void> {
   );
 
   // 디렉터리가 없으면(404) 삭제할 것도 없음
-  if (listRes.status === 404) return;
+  if (listRes.status === 404) return true;
   if (!listRes.ok) throw new Error("GitHub assets 디렉터리 조회에 실패했습니다.");
 
   const entries: Array<{ name: string; path: string; type: string }> = await listRes.json();
@@ -46,7 +51,7 @@ export async function deleteImagesFromRepo(surveyName: string): Promise<void> {
     (e) => e.type === "file" && e.name.startsWith(prefix)
   );
 
-  if (targets.length === 0) return;
+  if (targets.length === 0) return true;
 
   // 3. main 브랜치 최신 커밋(Ref) 조회
   const refRes = await fetch(
@@ -114,4 +119,5 @@ export async function deleteImagesFromRepo(surveyName: string): Promise<void> {
     }
   );
   if (!updateRefRes.ok) throw new Error("GitHub 메인 브랜치 업데이트에 실패했습니다.");
+  return true;
 }

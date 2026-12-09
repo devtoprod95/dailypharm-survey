@@ -3,10 +3,11 @@ import { trackAction } from "../../../lib/tracker";
 import { useParams, useNavigate } from "react-router-dom";
 import { doc, getDoc, setDoc, serverTimestamp, collection, query, where, getDocs } from "firebase/firestore";
 import { db, getGithubToken } from "../../../lib/firebase"; 
-import { Form, Input, Button, Card, Checkbox, Space, Typography, Divider, Row, Col, Upload, Image, Select, Radio, Tooltip } from "antd"; 
+import { Form, Input, Button, Card, Checkbox, Space, Typography, Divider, Row, Col, Upload, Image, Select, Radio, Tooltip, Alert } from "antd"; 
 import { ArrowLeft, Upload as UploadIcon, Plus, Trash2, GripVertical, Info } from "lucide-react"; 
 import LoadingOverlay from "../../../components/LoadingOverlay";
 import { isDeleted } from "../../../lib/softDelete";
+import { DEV_IMAGE_PATH, DEV_IMAGE_SRC, IS_DEV } from "../../../lib/devMode";
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -196,6 +197,21 @@ export default function LandingFormPage() {
         existingUrl: null,
       },
     ]);
+  };
+
+  /** [개발 모드 전용] 비어 있는 이미지 슬롯을 개발용 이미지로 채운다. 빈 슬롯이 없으면 1개 추가한다. */
+  const fillDevImages = () => {
+    setImageItems((prev) => {
+      const devItem = (i: number): ImageItem => ({
+        id: `dev-${new Date().getTime()}-${i}`,
+        previewUrl: null,
+        rawFile: null,
+        existingUrl: DEV_IMAGE_PATH,
+      });
+      const hasEmpty = prev.some((item) => !item.rawFile && !item.existingUrl);
+      if (!hasEmpty) return [...prev, devItem(prev.length)];
+      return prev.map((item, i) => (!item.rawFile && !item.existingUrl ? devItem(i) : item));
+    });
   };
 
   const removeImageItem = (index: number) => {
@@ -392,7 +408,8 @@ export default function LandingFormPage() {
     setLoading(true);
     setLoadingMsg(isEditMode ? "수정하는 중..." : "등록하는 중...");
     try {
-      if (hasNewUploads) {
+      // 개발 모드에서는 운영 GitHub 저장소에 올리지 않는다. (새 이미지는 아래에서 개발용 이미지로 저장)
+      if (hasNewUploads && !IS_DEV) {
         setLoadingMsg("이미지를 업로드하는 중...");
         const getBase64 = (file: File): Promise<string> => {
           return new Promise((resolve, reject) => {
@@ -531,7 +548,7 @@ export default function LandingFormPage() {
       // 최종 이미지 URL 목록 구성
       const dbImagesList = imageItems.map((item, idx) => {
         if (item.rawFile) {
-          return `/assets/${fieldNameValue}_${idx}.png`;
+          return IS_DEV ? DEV_IMAGE_PATH : `/assets/${fieldNameValue}_${idx}.png`;
         }
         return item.existingUrl || "";
       }).filter(Boolean);
@@ -552,7 +569,9 @@ export default function LandingFormPage() {
       trackAction("랜딩 저장", fieldNameValue || targetDocId);
   
       let alertText = isEditMode ? "수정되었습니다." : "등록되었습니다.";
-      if (hasNewUploads) {
+      if (hasNewUploads && IS_DEV) {
+        alertText += "\n[개발 모드] 이미지는 업로드되지 않았고 '개발용 이미지'로 저장되었습니다.";
+      } else if (hasNewUploads) {
         alertText += " 이미지 처리는 일정 시간이 소요됩니다.";
       }
       alert(alertText);
@@ -678,6 +697,23 @@ export default function LandingFormPage() {
       </div>
 
       <Button icon={<ArrowLeft size={14} />} onClick={() => navigate("/landing")} style={{ marginBottom: 20 }}>목록으로</Button>
+
+      {IS_DEV && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 20 }}
+          title="개발 모드: 이미지는 업로드되지 않습니다"
+          description={
+            <>
+              새로 선택한 이미지는 GitHub 저장소에 올리지 않고 <b>'개발용 이미지'</b>로 저장됩니다.
+              로컬에 없는 기존 이미지도 '개발용 이미지'로 표시됩니다.
+              <br />
+              단, 설문 데이터는 <b>운영 Firebase</b>에 그대로 저장되니 테스트 후 정리해 주세요.
+            </>
+          }
+        />
+      )}
       
       <Card variant="borderless" className="shadow-sm">
         <Title level={3}>{id ? "랜딩 페이지 수정" : "랜딩 페이지 등록"}</Title>
@@ -890,6 +926,7 @@ export default function LandingFormPage() {
                     ) : item.existingUrl ? (
                       <Image 
                         src={getImgSrc(item.existingUrl) + `?v=${timestamp}`} 
+                        fallback={IS_DEV ? DEV_IMAGE_SRC : undefined}
                         alt={`이미지 ${idx + 1} 미리보기`} 
                         style={{ maxHeight: 120, maxWidth: '100%', objectFit: 'contain' }} 
                         preview={{ wheelZoom: true, minScale: 1, maxScale: 10 } as any}
@@ -913,6 +950,16 @@ export default function LandingFormPage() {
             >
               홍보 이미지 추가하기
             </Button>
+
+            {IS_DEV && (
+              <Button
+                onClick={fillDevImages}
+                block
+                style={{ height: '40px', marginTop: 8, borderColor: '#fa8c16', color: '#d46b08', background: '#fff7e6' }}
+              >
+                [개발모드] 개발용 이미지 자동 넣기
+              </Button>
+            )}
           </div>
 
           {/* 제목 및 소제목 설정 */}
