@@ -36,4 +36,20 @@ export async function getGithubToken(): Promise<string> {
   return token;
 }
 
+/**
+ * Firestore 의 admin_password 컬렉션(문서 1개)에서 관리자 비밀번호(password 필드)를 불러온다.
+ * 빌드 환경변수(번들에 평문 포함)에 두지 않고 DB 한 곳에서만 관리한다.
+ * @returns 비밀번호. 설정이 없거나 조회에 실패하면 null
+ */
+export async function getAdminPassword(): Promise<string | null> {
+  try {
+    const snap = await getDocs(query(collection(db, "admin_password"), limit(1)));
+    if (snap.empty) return null;
+    return (snap.docs[0].data()?.password as string | undefined) || null;
+  } catch (e) {
+    console.warn("[admin] 비밀번호 조회 실패:", e);
+    return null;
+  }
+}
+
 export default app;
