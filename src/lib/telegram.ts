@@ -99,7 +99,7 @@ function logLabel(l: AccessLogNoticeItem): string {
 }
 
 /** 로그 목록을 텔레그램 길이 제한에 맞춰 여러 메시지로 만든다. (연속 동일 항목은 ×N 으로 합침) */
-function buildAccessLogMessages(ip: string, logs: AccessLogNoticeItem[]): string[] {
+function buildAccessLogMessages(ip: string, logs: AccessLogNoticeItem[], geoText = ""): string[] {
   // 시간 오름차순
   const sorted = [...logs].sort((a, b) => (a.time?.getTime() ?? 0) - (b.time?.getTime() ?? 0));
   const merged: { time: Date | null; label: string; n: number }[] = [];
@@ -110,7 +110,8 @@ function buildAccessLogMessages(ip: string, logs: AccessLogNoticeItem[]): string
     else merged.push({ time: l.time, label, n: 1 });
   }
 
-  const title = `📍 <b>${escapeHtml(ip)}</b> (${logs.length}건)`;
+  const title = `📍 <b>${escapeHtml(ip)}</b> (${logs.length}건)` +
+    (geoText ? `\n🏠 ${escapeHtml(geoText)}` : "");
   const header = `📊 <b>방문 기록 (수동 전송)</b>\n${title}`;
   const contHeader = `📊 <b>방문 기록 (계속)</b>\n${title}`;
 
@@ -134,12 +135,13 @@ function buildAccessLogMessages(ip: string, logs: AccessLogNoticeItem[]): string
  */
 export async function sendAccessLogNotice(
   ip: string,
-  logs: AccessLogNoticeItem[]
+  logs: AccessLogNoticeItem[],
+  geoText = ""
 ): Promise<void> {
   if (!BOT_TOKEN || !CHAT_ID) {
     throw new Error("텔레그램 봇 토큰/챗 ID 가 설정되지 않았습니다.");
   }
-  for (const text of buildAccessLogMessages(ip, logs)) {
+  for (const text of buildAccessLogMessages(ip, logs, geoText)) {
     const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

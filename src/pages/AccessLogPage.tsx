@@ -237,7 +237,7 @@ function LogView() {
     }
     setSendingIp(ip);
     try {
-      await sendAccessLogNotice(ip, pending);
+      await sendAccessLogNotice(ip, pending, geoText(ip));
       // 전송 성공 후에만 전송됨 표시 (500건 제한 배치)
       for (let i = 0; i < pending.length; i += 500) {
         const batch = writeBatch(db);

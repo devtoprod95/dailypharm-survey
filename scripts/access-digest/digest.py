@@ -79,6 +79,37 @@ def fetch_muted_ips():
             return muted
 
 
+def fetch_geo_texts():
+    """ip_geo 캐시(원본: 관리자 화면에서 조회·저장) → {IP: 표시용 주소}. 여기서는 조회하지 않고 읽기만 한다."""
+    texts, token = {}, None
+    while True:
+        url = f"{BASE}/ip_geo?pageSize=300&key={API_KEY}"
+        if token:
+            url += f"&pageToken={token}"
+        res = _request(url)
+        for d in res.get("documents", []):
+            text = _format_geo(d.get("fields", {}))
+            if text:
+                texts[d["name"].rsplit("/", 1)[-1]] = text
+        token = res.get("nextPageToken")
+        if not token:
+            return texts
+
+
+def _format_geo(f):
+    """화면의 formatIpGeo(src/lib/ipGeo.ts)와 같은 규칙: 정밀 좌표가 없으면 '시 단위'까지만 표시"""
+    country = _val(f, "country")
+    city    = _val(f, "city")
+    if _val(f, "precise", False) is True:
+        place = " ".join(p for p in (city, _val(f, "district"), _val(f, "dong")) if p)
+    else:
+        place = f"{city or country} (시 단위)" if (city or country) else ""
+    if not place:
+        return ""
+    foreign = f"{country} " if country and country not in ("대한민국", "KR") else ""
+    return foreign + place
+
+
 def mark_notified(docs):
     writes = [{
         "update": {"name": d["name"], "fields": {"notified": {"booleanValue": True}}},
@@ -106,7 +137,7 @@ def _label(r):
     return f"[페이지] {r['title']}"
 
 
-def build_messages(rows):
+def build_messages(rows, geos=None):
     """IP별로 묶고, 각 IP 안에서는 시간순(HH:MM)으로 한 줄씩 보여준다.
     같은 항목이 연속되면 한 줄로 합쳐 ×N 으로 표시한다."""
     rows.sort(key=lambda r: r["at"])
@@ -134,7 +165,10 @@ def build_messages(rows):
             f"{t:%H:%M} {html.escape(l)}" + (f" ×{n}" if n > 1 else "")
             for t, l, n in merged
         ]
-        sections.append((f"📍 <b>{html.escape(ip)}</b> ({len(items)}건)", lines))
+        title = f"📍 <b>{html.escape(ip)}</b> ({len(items)}건)"
+        if geos and geos.get(ip):
+            title += f"\n🏠 {html.escape(geos[ip])}"
+        sections.append((title, lines))
 
     messages, cur = [], header
     for title, lines in sections:
@@ -175,7 +209,12 @@ def lambda_handler(event, context):
 
     sent = 0
     if rows:
-        for m in build_messages(rows):
+        try:
+            geos = fetch_geo_texts()
+        except Exception as e:  # 주소는 부가 정보라 조회 실패해도 요약 발송은 계속한다
+            print(f"ip_geo 조회 실패: {e}")
+            geos = {}
+        for m in build_messages(rows, geos):
             send_telegram(m)
             sent += 1
 
