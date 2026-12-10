@@ -1,10 +1,12 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { trackAction } from "../lib/tracker";
 import { isDeleted, softDelete } from "../lib/softDelete";
 import { formatDateTime } from "../lib/formatDate";
 import { useShowDeleted } from "../components/ShowDeletedToggle";
 import { useIsMobile } from "../lib/useIsMobile";
 import { db } from "../lib/firebase";
+import { createSalt, hashPassword, verifyPassword } from "../lib/passwordHash";
+import { loadIpGeos, formatIpGeo, type IpGeo } from "../lib/ipGeo";
 import {
   collection, addDoc, getDocs, query, orderBy, serverTimestamp, deleteDoc, doc,
 } from "firebase/firestore";
@@ -12,14 +14,19 @@ import {
   Card, Typography, Form, Input, Select, Button, Space, Spin, Tag,
   App, ConfigProvider, Empty, Popconfirm,
 } from "antd";
-import { Send, RefreshCw, MessageSquarePlus, Trash2 } from "lucide-react";
+import { Send, RefreshCw, MessageSquarePlus, Trash2, Lock, ShieldCheck, User } from "lucide-react";
 import RichTextEditor, { sanitizeHtml, isHtmlEmpty } from "../components/RichTextEditor";
 import { sendFeatureRequestNotice } from "../lib/telegram";
 
 const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
 
-const COLLECTION = "feature_requests";
+const COLLECTION         = "feature_requests";
+const REPLY_SUBCOLLECTION = "replies";
+const UNLOCKED_KEY       = "fr_unlocked_ids";
+
+// 읽기 쉬운 진한 글씨색 (예전 #bfbfbf 는 너무 흐렸음)
+const META_COLOR = "#434343";
 
 // 요청 유형 정의
 const REQUEST_TYPES: Record<string, { label: string; color: string }> = {
@@ -38,8 +45,49 @@ interface FeatureRequest {
   content: string;
   client_id?: string;
   ip?: string;
+  /** 비밀번호 해시 원본. 평문은 저장하지 않는다. (lib/passwordHash) */
+  password_salt?: string;
+  password_hash?: string;
   created_at?: any;
   deleted_at?: any;
+}
+
+// 답글: feature_requests/{id}/replies/{replyId}. 작성자 구분(role)만 두고 요청 값은 복사하지 않는다.
+interface Reply {
+  id: string;
+  role: "admin" | "user";
+  content: string;
+  ip?: string;
+  created_at?: any;
+}
+
+/** 잠긴 글용 부분 마스킹: 앞 keep 글자만 보여주고 나머지는 ●. 실제 글자 수가 드러나지 않게 ● 는 최대 6개. */
+function maskText(text: string, keep: number): string {
+  const chars = [...(text || "").trim()];
+  if (chars.length === 0) return "●●●";
+  const rest = Math.min(Math.max(chars.length - keep, 1), 6);
+  return chars.slice(0, keep).join("") + "●".repeat(rest);
+}
+
+/** 본문 HTML 에서 글자만 뽑는다. (잠긴 글 미리보기용, 태그는 화면에 쓰지 않음) */
+function htmlToText(html: string): string {
+  return (new DOMParser().parseFromString(html || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim();
+}
+
+// 비밀번호를 맞춘 글 ID. 새로고침해도 탭이 열려 있는 동안은 유지한다. (비밀번호 자체는 저장하지 않음)
+function loadUnlocked(): Set<string> {
+  try {
+    return new Set(JSON.parse(sessionStorage.getItem(UNLOCKED_KEY) || "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
+function saveUnlocked(ids: Set<string>) {
+  try {
+    sessionStorage.setItem(UNLOCKED_KEY, JSON.stringify([...ids]));
+  } catch {
+    /* 무시 */
+  }
 }
 
 // ─── 브라우저 고유 ID (본인 글 판별용) ──────────────────────────
@@ -72,15 +120,221 @@ async function fetchPublicIp(): Promise<string> {
   }
 }
 
+// ─── 답글 영역 (잠금 해제된 글에서만 렌더링 → 그때만 답글을 읽는다) ──
+function ReplyThread({ requestId, isAdmin, canWrite, geos, onIps }: {
+  requestId: string;
+  isAdmin: boolean;
+  /** 답글 작성 가능 여부. 비밀번호가 없는 예전 공개 글은 관리자만 답글을 쓴다. */
+  canWrite: boolean;
+  geos: Record<string, IpGeo>;
+  /** 답글 작성자 IP 목록을 부모에 알려 위치 조회(관리자 전용)에 포함시킨다. */
+  onIps: (requestId: string, ips: string[]) => void;
+}) {
+  const { message: msg } = App.useApp();
+  const [replies, setReplies] = useState<Reply[]>([]);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const isMobile = useIsMobile();
+
+  const load = useCallback(async () => {
+    try {
+      const snap = await getDocs(
+        query(collection(db, COLLECTION, requestId, REPLY_SUBCOLLECTION), orderBy("created_at", "asc"))
+      );
+      const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as object) })) as Reply[];
+      setReplies(rows);
+      onIps(requestId, rows.filter((r) => r.role === "user" && r.ip).map((r) => r.ip as string));
+    } catch {
+      msg.error("답글을 불러오지 못했습니다.");
+    }
+  }, [requestId, msg, onIps]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const send = async () => {
+    const content = text.trim();
+    if (!content) return;
+    setSending(true);
+    try {
+      const ip = await fetchPublicIp();
+      await addDoc(collection(db, COLLECTION, requestId, REPLY_SUBCOLLECTION), {
+        role:       isAdmin ? "admin" : "user",
+        content,
+        ip,
+        created_at: serverTimestamp(),
+      });
+      trackAction(isAdmin ? "건의 관리자 답글" : "건의 답글", requestId);
+      setText("");
+      load();
+    } catch (e) {
+      console.error(e);
+      msg.error("답글 등록에 실패했습니다.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 12, paddingLeft: isMobile ? 8 : 12, borderLeft: "3px solid #d9d9d9" }}>
+      {replies.map((r) => {
+        const admin = r.role === "admin";
+        const color = admin ? "#27ae60" : "#1677ff";
+        return (
+          <div
+            key={r.id}
+            style={{
+              marginBottom: 10,
+              borderRadius: 8,
+              overflow: "hidden",
+              background: "#fff",
+              border:     `1px solid ${admin ? "#b7eb8f" : "#d9d9d9"}`,
+              borderLeft: `5px solid ${color}`,
+            }}
+          >
+            {/* 헤더: 아바타 + 이름 + 시각 (색 띠로 관리자/작성자 구분) */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "8px 12px",
+                background: admin ? "#f6ffed" : "#f0f5ff",
+              }}
+            >
+              <span
+                style={{
+                  width: 28, height: 28, borderRadius: "50%", background: color, color: "#fff",
+                  display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+                }}
+              >
+                {admin ? <ShieldCheck size={16} /> : <User size={16} />}
+              </span>
+              <span style={{ fontWeight: 700, color, fontSize: 14 }}>{admin ? "관리자" : "작성자"}</span>
+              <span style={{ marginLeft: "auto", fontSize: 13, color: META_COLOR }}>{formatDateTime(r.created_at, "방금 전")}</span>
+            </div>
+            <div style={{ padding: isMobile ? "10px 12px" : "10px 14px" }}>
+              <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", color: "#222", lineHeight: 1.7 }}>{r.content}</div>
+              {!admin && (
+                <div style={{ marginTop: 8, fontSize: 13, color: META_COLOR, display: "flex", flexWrap: "wrap", columnGap: 12 }}>
+                  <span>IP: {r.ip || "-"}</span>
+                  {isAdmin && <span>장소: {formatIpGeo(r.ip ? geos[r.ip] : undefined) || "-"}</span>}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {canWrite && (
+        <>
+          {/* 모바일: 입력창 아래에 꽉 찬 버튼을 세로로 배치 / PC: 한 줄 */}
+          <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", gap: 8 }}>
+            <Input.TextArea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={isAdmin ? "관리자 답글을 입력하세요." : "답글을 입력하세요."}
+              autoSize={{ minRows: isMobile ? 2 : 1, maxRows: 5 }}
+              maxLength={1000}
+              size={isMobile ? "large" : "middle"}
+            />
+            <Button
+              type="primary"
+              loading={sending}
+              onClick={send}
+              disabled={!text.trim()}
+              size={isMobile ? "large" : "middle"}
+              block={isMobile}
+            >
+              답글
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─── 비밀번호 입력 (잠긴 글) ─────────────────────────────────
+function UnlockForm({ onSubmit }: { onSubmit: (password: string) => Promise<boolean> }) {
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const isMobile = useIsMobile();
+  const go = async () => {
+    if (!pw) return;
+    setBusy(true);
+    const ok = await onSubmit(pw);
+    setBusy(false);
+    if (!ok) setPw("");
+  };
+  // 모바일: 전체 폭 + 큰 터치 영역(입력 글자 16px 로 iOS 확대 방지) / PC: 최대 320px
+  return (
+    <Space.Compact style={{ maxWidth: isMobile ? "100%" : 320, width: "100%" }}>
+      <Input.Password
+        value={pw}
+        onChange={(e) => setPw(e.target.value)}
+        onPressEnter={go}
+        placeholder="비밀번호 입력 시 열람"
+        size={isMobile ? "large" : "middle"}
+        autoComplete="off"
+      />
+      <Button type="primary" loading={busy} onClick={go} size={isMobile ? "large" : "middle"}>확인</Button>
+    </Space.Compact>
+  );
+}
+
 function FeatureRequestContent() {
   const { message: msg } = App.useApp();
   const [form] = Form.useForm();
   const [list, setList] = useState<FeatureRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [unlocked, setUnlocked] = useState<Set<string>>(loadUnlocked);
+  const [geos, setGeos] = useState<Record<string, IpGeo>>({});
+  const [replyIps, setReplyIps] = useState<Record<string, string[]>>({});
+  const handleReplyIps = useCallback((id: string, ips: string[]) => {
+    setReplyIps((prev) => (prev[id]?.join(",") === ips.join(",") ? prev : { ...prev, [id]: ips }));
+  }, []);
   const clientId = getClientId();
   const isMobile = useIsMobile();
   const { showDeleted, toggle: showDeletedToggle, isAdmin } = useShowDeleted();
+
+  // 관리자이거나 비밀번호를 맞춘 글만 내용을 볼 수 있다. 판정은 이 함수 한 곳만 사용한다.
+  // 비밀번호 해시가 없는 글은 비밀글 기능 이전에 등록된 글이라 전체 공개로 취급한다.
+  const canView = useCallback(
+    (item: FeatureRequest) => isAdmin || !item.password_hash || unlocked.has(item.id),
+    [isAdmin, unlocked]
+  );
+
+  // 장소는 관리자에게만 보인다. 관리자일 때만 IP 위치를 조회한다. (캐시는 lib/ipGeo 의 ip_geo)
+  const viewableIpKey = useMemo(
+    () => (isAdmin
+      ? [...new Set([...list.filter((r) => r.ip).map((r) => r.ip as string), ...Object.values(replyIps).flat()])].sort().join(",")
+      : ""),
+    [list, isAdmin, replyIps]
+  );
+  useEffect(() => {
+    if (!viewableIpKey) return;
+    let cancelled = false;
+    void loadIpGeos(viewableIpKey.split(","), (next) => !cancelled && setGeos(next), () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [viewableIpKey]);
+
+  const handleUnlock = async (item: FeatureRequest, password: string): Promise<boolean> => {
+    const ok = await verifyPassword(item.password_salt, item.password_hash, password);
+    if (!ok) {
+      msg.error("비밀번호가 올바르지 않습니다.");
+      return false;
+    }
+    setUnlocked((prev) => {
+      const next = new Set(prev).add(item.id);
+      saveUnlocked(next);
+      return next;
+    });
+    return true;
+  };
 
   // ─── 목록 로드 ──────────────────────────────────────────────
   const fetchList = useCallback(async () => {
@@ -115,14 +369,17 @@ function FeatureRequestContent() {
       const ip = await fetchPublicIp();
       const safeContent = sanitizeHtml(values.content || "");
       const author = (values.author || "").trim() || "익명";
+      const salt   = createSalt();
       await addDoc(collection(db, COLLECTION), {
-        type: values.type,
-        title: values.title.trim(),
+        type:          values.type,
+        title:         values.title.trim(),
         author,
-        content: safeContent,
-        client_id: clientId,
+        content:       safeContent,
+        client_id:     clientId,
         ip,
-        created_at: serverTimestamp(),
+        password_salt: salt,
+        password_hash: await hashPassword(salt, values.password),
+        created_at:    serverTimestamp(),
       });
       trackAction("건의 등록", `[${REQUEST_TYPES[values.type]?.label || values.type}] ${values.title.trim()}`);
       msg.success("건의가 등록되었습니다. 감사합니다!");
@@ -159,6 +416,9 @@ function FeatureRequestContent() {
   // 영구 삭제(관리자 전용, 이미 소프트 삭제된 건의만). 복구할 수 없다.
   const handleHardDelete = async (id: string, title: string) => {
     try {
+      // 답글(하위 컬렉션)은 문서를 지워도 남으므로 먼저 지운다.
+      const replies = await getDocs(collection(db, COLLECTION, id, REPLY_SUBCOLLECTION));
+      await Promise.all(replies.docs.map((d) => deleteDoc(d.ref)));
       await deleteDoc(doc(db, COLLECTION, id));
       trackAction("건의 영구 삭제", title);
       msg.success("영구 삭제되었습니다.");
@@ -170,7 +430,7 @@ function FeatureRequestContent() {
   };
 
   return (
-    <div className="page-container" style={{ padding: "40px 20px", maxWidth: "900px", margin: "0 auto" }}>
+    <div className="page-container" style={{ padding: isMobile ? "16px 12px 24px" : "40px 20px", maxWidth: "900px", margin: "0 auto" }}>
       {/* 작성 폼 */}
       <Card variant="borderless" className="shadow-sm" style={{ marginBottom: 24 }}>
         <Space align="center" style={{ marginBottom: 4 }}>
@@ -179,6 +439,7 @@ function FeatureRequestContent() {
         </Space>
         <Paragraph type="secondary" style={{ marginBottom: 24 }}>
           필요한 기능, 버그, 개선 아이디어, 문의 사항을 자유롭게 남겨주세요. 개발자가 확인 후 반영합니다.
+          모든 글은 비밀글로 등록되며, 설정한 비밀번호를 아는 사람과 관리자만 볼 수 있습니다.
         </Paragraph>
 
         <Form form={form} layout="vertical" onFinish={handleSubmit} initialValues={{ type: "feature" }}>
@@ -228,6 +489,18 @@ function FeatureRequestContent() {
             <RichTextEditor placeholder="어떤 기능이 필요한지, 어떤 상황에서 불편한지 구체적으로 적어주시면 반영에 큰 도움이 됩니다." />
           </Form.Item>
 
+          <Form.Item
+            name="password"
+            label="비밀번호 (비밀글 열람·답글용)"
+            extra="분실하면 찾을 수 없습니다. 이 비밀번호를 아는 사람은 글을 보고 답글을 남길 수 있습니다."
+            rules={[
+              { required: true, message: "비밀번호를 입력해주세요." },
+              { min: 4, message: "비밀번호는 4자 이상 입력해주세요." },
+            ]}
+          >
+            <Input.Password placeholder="4자 이상" maxLength={30} autoComplete="new-password" />
+          </Form.Item>
+
           <Form.Item style={{ marginBottom: 0 }}>
             <Button
               type="primary"
@@ -270,6 +543,7 @@ function FeatureRequestContent() {
           <div style={{ display: "flex", flexDirection: "column" }}>
             {list.map((item) => {
               const typeInfo = REQUEST_TYPES[item.type] || REQUEST_TYPES.etc;
+              const viewable = canView(item);
               return (
                 <div
                   key={item.id}
@@ -286,29 +560,49 @@ function FeatureRequestContent() {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <Space size={8} wrap style={{ marginBottom: 8 }}>
                       <Tag color={typeInfo.color} style={{ margin: 0 }}>{typeInfo.label}</Tag>
-                      <span style={{ fontWeight: 600 }}>{item.title}</span>
+                      {viewable
+                        ? <span style={{ fontWeight: 600 }}>{item.title}</span>
+                        : <span style={{ fontWeight: 600, color: META_COLOR }}><Lock size={13} style={{ verticalAlign: -2, marginRight: 4 }} />{maskText(item.title, 3)}</span>}
                       {isDeleted(item) && <Tag color="red" style={{ margin: 0 }}>삭제됨</Tag>}
                     </Space>
-                    <div
-                      className="fr-content"
-                      style={{ marginBottom: 8, color: "#333", lineHeight: 1.7 }}
-                      dangerouslySetInnerHTML={{ __html: sanitizeHtml(item.content || "") }}
-                    />
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      작성자: {item.author || "익명"}
-                      {"  ·  "}
-                      {formatDateTime(item.created_at, "방금 전")}
-                    </Text>
-                    <div style={{ marginTop: 4, fontSize: 11, color: "#bfbfbf", wordBreak: "break-all" }}>
-                      IP: {item.ip || "-"}
-                      {"  ·  "}
-                      ID: {item.client_id || "-"}
-                      {item.client_id && item.client_id === clientId && (
-                        <Tag color="green" style={{ marginLeft: 6, fontSize: 10, lineHeight: "16px", padding: "0 5px" }}>
-                          내 글
-                        </Tag>
-                      )}
-                    </div>
+                    {viewable ? (
+                      <>
+                        <div
+                          className="fr-content"
+                          style={{ marginBottom: 8, color: "#333", lineHeight: 1.7 }}
+                          dangerouslySetInnerHTML={{ __html: sanitizeHtml(item.content || "") }}
+                        />
+                        <div style={{ fontSize: 13, color: META_COLOR }}>
+                          작성자: {item.author || "익명"}
+                          {"  ·  "}
+                          {formatDateTime(item.created_at, "방금 전")}
+                        </div>
+                        <div style={{ marginTop: 4, fontSize: 13, color: META_COLOR, wordBreak: "break-all", display: "flex", flexWrap: "wrap", columnGap: 12, rowGap: 2 }}>
+                          <span>IP: {item.ip || "-"}</span>
+                          <span>ID: {item.client_id || "-"}</span>
+                          {isAdmin && <span>장소: {formatIpGeo(item.ip ? geos[item.ip] : undefined) || "-"}</span>}
+                          {item.client_id && item.client_id === clientId && (
+                            <Tag color="green" style={{ marginLeft: 6, fontSize: 10, lineHeight: "16px", padding: "0 5px" }}>
+                              내 글
+                            </Tag>
+                          )}
+                        </div>
+                        <ReplyThread requestId={item.id} isAdmin={isAdmin} canWrite={isAdmin || !!item.password_hash} geos={geos} onIps={handleReplyIps} />
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ color: META_COLOR, lineHeight: 1.7, marginBottom: 6, wordBreak: "break-all" }}>
+                          {maskText(htmlToText(item.content), 8)}
+                        </div>
+                        <div style={{ fontSize: 13, color: META_COLOR, marginBottom: 4 }}>
+                          작성자: {maskText(item.author || "익명", 1)}{"  ·  "}{formatDateTime(item.created_at, "방금 전")}
+                        </div>
+                        <div style={{ fontSize: 13, color: META_COLOR, marginBottom: 8 }}>
+                          IP: ●●●.●●●.●●●.●●●{"  ·  "}ID: ●●●●●●●●
+                        </div>
+                        <UnlockForm onSubmit={(pw) => handleUnlock(item, pw)} />
+                      </>
+                    )}
                   </div>
                   {(isAdmin || (item.client_id && item.client_id === clientId && !isDeleted(item))) && (
                     <div style={isMobile
