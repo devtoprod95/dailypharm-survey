@@ -8,13 +8,13 @@ import { db } from "../lib/firebase";
 import { createSalt, hashPassword, verifyPassword } from "../lib/passwordHash";
 import { loadIpGeos, formatIpGeo, type IpGeo } from "../lib/ipGeo";
 import {
-  collection, addDoc, getDocs, query, orderBy, serverTimestamp, deleteDoc, doc,
+  collection, addDoc, getDocs, query, orderBy, serverTimestamp, deleteDoc, doc, updateDoc,
 } from "firebase/firestore";
 import {
   Card, Typography, Form, Input, Select, Button, Space, Spin, Tag,
-  App, ConfigProvider, Empty, Popconfirm,
+  App, ConfigProvider, Empty, Popconfirm, Modal,
 } from "antd";
-import { Send, RefreshCw, MessageSquarePlus, Trash2, Undo2, Lock, ShieldCheck, User } from "lucide-react";
+import { Send, RefreshCw, MessageSquarePlus, Trash2, Undo2, Pencil, KeyRound, Lock, ShieldCheck, User } from "lucide-react";
 import RichTextEditor, { sanitizeHtml, isHtmlEmpty } from "../components/RichTextEditor";
 import { sendFeatureRequestNotice } from "../lib/telegram";
 
@@ -59,6 +59,8 @@ interface Reply {
   content: string;
   ip?: string;
   created_at?: any;
+  /** 관리자가 수정한 시각. 없으면 수정한 적 없음 */
+  updated_at?: any;
 }
 
 /** 잠긴 글용 부분 마스킹: 앞 keep 글자만 보여주고 나머지는 ●. 실제 글자 수가 드러나지 않게 ● 는 최대 6개. */
@@ -134,6 +136,9 @@ function ReplyThread({ requestId, isAdmin, canWrite, geos, onIps }: {
   const [replies, setReplies] = useState<Reply[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+  const [saving, setSaving] = useState(false);
   const isMobile = useIsMobile();
 
   const load = useCallback(async () => {
@@ -176,6 +181,27 @@ function ReplyThread({ requestId, isAdmin, canWrite, geos, onIps }: {
     }
   };
 
+  // 관리자 답글 수정(관리자 전용). 내용과 updated_at 만 바꾼다.
+  const saveEdit = async () => {
+    const content = editText.trim();
+    if (!editingId || !content) return;
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, COLLECTION, requestId, REPLY_SUBCOLLECTION, editingId), {
+        content,
+        updated_at: serverTimestamp(),
+      });
+      trackAction("건의 관리자 답글 수정", requestId);
+      setEditingId(null);
+      load();
+    } catch (e) {
+      console.error(e);
+      msg.error("답글 수정에 실패했습니다.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div style={{ marginTop: 12, paddingLeft: isMobile ? 8 : 12, borderLeft: "3px solid #d9d9d9" }}>
       {replies.map((r) => {
@@ -212,10 +238,41 @@ function ReplyThread({ requestId, isAdmin, canWrite, geos, onIps }: {
                 {admin ? <ShieldCheck size={16} /> : <User size={16} />}
               </span>
               <span style={{ fontWeight: 700, color, fontSize: 14 }}>{admin ? "관리자" : "작성자"}</span>
-              <span style={{ marginLeft: "auto", fontSize: 13, color: META_COLOR }}>{formatDateTime(r.created_at, "방금 전")}</span>
+              <span style={{ marginLeft: "auto", fontSize: 13, color: META_COLOR }}>
+                {formatDateTime(r.created_at, "방금 전")}
+                {r.updated_at && " (수정됨)"}
+              </span>
+              {admin && isAdmin && editingId !== r.id && (
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<Pencil size={13} />}
+                  onClick={() => { setEditingId(r.id); setEditText(r.content); }}
+                >
+                  수정
+                </Button>
+              )}
             </div>
             <div style={{ padding: isMobile ? "10px 12px" : "10px 14px" }}>
-              <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", color: "#222", lineHeight: 1.7 }}>{r.content}</div>
+              {editingId === r.id ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <Input.TextArea
+                    value={editText}
+                    onChange={(e) => setEditText(e.target.value)}
+                    autoSize={{ minRows: 2, maxRows: 8 }}
+                    maxLength={1000}
+                    size={isMobile ? "large" : "middle"}
+                  />
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                    <Button size={isMobile ? "large" : "middle"} onClick={() => setEditingId(null)}>취소</Button>
+                    <Button type="primary" size={isMobile ? "large" : "middle"} loading={saving} disabled={!editText.trim()} onClick={saveEdit}>
+                      저장
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", color: "#222", lineHeight: 1.7 }}>{r.content}</div>
+              )}
               {!admin && (
                 <div style={{ marginTop: 8, fontSize: 13, color: META_COLOR, display: "flex", flexWrap: "wrap", columnGap: 12 }}>
                   <span>IP: {r.ip || "-"}</span>
@@ -301,9 +358,11 @@ function FeatureRequestContent() {
 
   // 관리자이거나 비밀번호를 맞춘 글만 내용을 볼 수 있다. 판정은 이 함수 한 곳만 사용한다.
   // 비밀번호 해시가 없는 글은 비밀글 기능 이전에 등록된 글이라 전체 공개로 취급한다.
+  // 내가 쓴 글(글의 client_id 가 이 브라우저의 client_id 와 같음)은 비밀번호 없이 볼 수 있다.
   const canView = useCallback(
-    (item: FeatureRequest) => isAdmin || !item.password_hash || unlocked.has(item.id),
-    [isAdmin, unlocked]
+    (item: FeatureRequest) =>
+      isAdmin || !item.password_hash || unlocked.has(item.id) || (!!item.client_id && item.client_id === clientId),
+    [isAdmin, unlocked, clientId]
   );
 
   // 장소는 관리자에게만 보인다. 관리자일 때만 IP 위치를 조회한다. (캐시는 lib/ipGeo 의 ip_geo)
@@ -398,6 +457,34 @@ function FeatureRequestContent() {
       msg.error("등록에 실패했습니다. 잠시 후 다시 시도해주세요.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // 비밀번호 없이 접수된(공개) 예전 글을 작성자 본인(같은 브라우저 ID) 또는 관리자가 비밀글로 전환한다.
+  // 원본은 글 문서의 password_salt/password_hash 한 곳뿐이므로, 값을 채우는 것만으로 비밀글이 된다.
+  const [pwTarget, setPwTarget] = useState<FeatureRequest | null>(null);
+  const [pwValue, setPwValue]   = useState("");
+  const [pwSaving, setPwSaving] = useState(false);
+
+  const handleSetPassword = async () => {
+    if (!pwTarget || pwValue.length < 4) return;
+    setPwSaving(true);
+    try {
+      const salt = createSalt();
+      await updateDoc(doc(db, COLLECTION, pwTarget.id), {
+        password_salt: salt,
+        password_hash: await hashPassword(salt, pwValue),
+      });
+      trackAction("건의 비밀글 전환", pwTarget.title);
+      msg.success("비밀글로 전환되었습니다.");
+      setPwTarget(null);
+      setPwValue("");
+      fetchList();
+    } catch (e) {
+      console.error(e);
+      msg.error("비밀번호 설정에 실패했습니다.");
+    } finally {
+      setPwSaving(false);
     }
   };
 
@@ -621,6 +708,11 @@ function FeatureRequestContent() {
                     <div style={isMobile
                       ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }
                       : { display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end" }}>
+                      {(isAdmin || (item.client_id && item.client_id === clientId)) && !isDeleted(item) && !item.password_hash && (
+                        isMobile
+                          ? <Button block size="large" icon={<KeyRound size={14} />} onClick={() => { setPwTarget(item); setPwValue(""); }}>비밀글 전환</Button>
+                          : <Button size="small" icon={<KeyRound size={14} />} onClick={() => { setPwTarget(item); setPwValue(""); }}>비밀글 전환</Button>
+                      )}
                       {item.client_id && item.client_id === clientId && !isDeleted(item) && (
                         <Popconfirm
                           title="삭제하시겠습니까?"
@@ -666,6 +758,30 @@ function FeatureRequestContent() {
           </div>
         )}
       </Card>
+
+      <Modal
+        title="비밀글로 전환"
+        open={!!pwTarget}
+        onCancel={() => setPwTarget(null)}
+        onOk={handleSetPassword}
+        okText="전환"
+        cancelText="취소"
+        confirmLoading={pwSaving}
+        okButtonProps={{ disabled: pwValue.length < 4 }}
+      >
+        <p style={{ color: META_COLOR }}>
+          비밀번호를 설정하면 이 글은 비밀글이 되어, 비밀번호를 아는 사람과 관리자만 볼 수 있습니다.
+          분실하면 찾을 수 없습니다.
+        </p>
+        <Input.Password
+          value={pwValue}
+          onChange={(e) => setPwValue(e.target.value)}
+          onPressEnter={handleSetPassword}
+          placeholder="4자 이상"
+          maxLength={30}
+          autoComplete="new-password"
+        />
+      </Modal>
     </div>
   );
 }
