@@ -75,6 +75,50 @@ export async function sendFeatureRequestNotice(
   }
 }
 
+export interface ReplyNotice {
+  requestTitle: string;
+  content: string;
+}
+
+/**
+ * 사용자(작성자)가 접수된 건의에 단 답글을 텔레그램으로 알린다. (관리자 답글은 호출하지 않는다)
+ * 실패해도 예외를 던지지 않는다.
+ */
+export async function sendReplyNotice(notice: ReplyNotice): Promise<void> {
+  if (!BOT_TOKEN || !CHAT_ID) {
+    console.warn("[telegram] 봇 토큰/챗 ID 가 설정되지 않아 알림을 건너뜁니다.");
+    return;
+  }
+
+  const content = notice.content.length > 500 ? notice.content.slice(0, 500) + "…" : notice.content;
+  const text =
+    `💬 <b>건의에 새 답글이 달렸습니다</b>\n\n` +
+    `• <b>건의 제목:</b> ${escapeHtml(notice.requestTitle)}\n\n` +
+    `<b>답글 내용</b>\n${escapeHtml(content)}`;
+
+  try {
+    const res = await fetch(
+      `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: CHAT_ID,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+      }
+    );
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      console.warn("[telegram] 답글 알림 전송 실패:", res.status, errBody);
+    }
+  } catch (e) {
+    console.warn("[telegram] 답글 알림 전송 중 오류:", e);
+  }
+}
+
 
 export interface AccessLogNoticeItem {
   type: "page" | "action";

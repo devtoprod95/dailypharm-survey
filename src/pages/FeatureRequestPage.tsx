@@ -16,7 +16,7 @@ import {
 } from "antd";
 import { Send, RefreshCw, MessageSquarePlus, Trash2, Undo2, Pencil, KeyRound, Lock, ShieldCheck, User } from "lucide-react";
 import RichTextEditor, { sanitizeHtml, isHtmlEmpty } from "../components/RichTextEditor";
-import { sendFeatureRequestNotice } from "../lib/telegram";
+import { sendFeatureRequestNotice, sendReplyNotice } from "../lib/telegram";
 
 const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
@@ -123,8 +123,10 @@ async function fetchPublicIp(): Promise<string> {
 }
 
 // ─── 답글 영역 (잠금 해제된 글에서만 렌더링 → 그때만 답글을 읽는다) ──
-function ReplyThread({ requestId, isAdmin, canWrite, geos, onIps }: {
+function ReplyThread({ requestId, requestTitle, isAdmin, canWrite, geos, onIps }: {
   requestId: string;
+  /** 텔레그램 알림에 표시할 건의 제목 (원본은 feature_requests 문서, 여기서는 표시용으로만 받는다) */
+  requestTitle: string;
   isAdmin: boolean;
   /** 답글 작성 가능 여부. 비밀번호가 없는 예전 공개 글은 관리자만 답글을 쓴다. */
   canWrite: boolean;
@@ -171,6 +173,8 @@ function ReplyThread({ requestId, isAdmin, canWrite, geos, onIps }: {
         created_at: serverTimestamp(),
       });
       trackAction(isAdmin ? "건의 관리자 답글" : "건의 답글", requestId);
+      // 사용자 답글만 텔레그램으로 알림 (관리자 답글 제외, 실패해도 등록 흐름에는 영향 없음)
+      if (!isAdmin) void sendReplyNotice({ requestTitle, content });
       setText("");
       load();
     } catch (e) {
@@ -687,7 +691,7 @@ function FeatureRequestContent() {
                             </Tag>
                           )}
                         </div>
-                        <ReplyThread requestId={item.id} isAdmin={isAdmin} canWrite={isAdmin || !!item.password_hash} geos={geos} onIps={handleReplyIps} />
+                        <ReplyThread requestId={item.id} requestTitle={item.title} isAdmin={isAdmin} canWrite={isAdmin || !!item.password_hash} geos={geos} onIps={handleReplyIps} />
                       </>
                     ) : (
                       <>
