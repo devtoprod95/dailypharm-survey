@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { trackAction } from "../lib/tracker";
 import { useSearchParams } from "react-router-dom";
 import { db } from "../lib/firebase";
-import { isDeleted, softDelete } from "../lib/softDelete";
+import { isDeleted, softDelete, restoreDeleted } from "../lib/softDelete";
 import { useShowDeleted } from "../components/ShowDeletedToggle";
 import { formatDateTime } from "../lib/formatDate";
 import { useIsMobile } from "../lib/useIsMobile";
@@ -10,7 +10,7 @@ import {
   collection, getDocs, doc, query, orderBy, deleteDoc,
 } from "firebase/firestore";
 import { Table, Button, Space, Typography, Card, App, ConfigProvider, Input, Select, Popconfirm, Tag, Checkbox } from "antd";
-import { Download, RefreshCw, Search, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { Download, RefreshCw, Search, ChevronLeft, ChevronRight, Trash2, Undo2 } from "lucide-react";
 import type { ColumnsType } from "antd/es/table";
 
 const { Title, Text } = Typography;
@@ -250,6 +250,22 @@ function ExcelPageContent() {
     }
   };
 
+  // 복구(관리자 전용): deleted_at 만 지운다.
+  const handleRestoreSingle = async (id: string) => {
+    if (!selectedCollectionName) return;
+    try {
+      setLoading(true);
+      await restoreDeleted(doc(db, selectedCollectionName, id));
+      trackAction("설문 응답 복구", selectedCollectionName);
+      alert("복구되었습니다.");
+      window.location.reload();
+    } catch (error) {
+      console.error("복구 실패:", error);
+      msg.error("복구 처리에 실패했습니다.");
+      setLoading(false);
+    }
+  };
+
   // 영구 삭제(관리자 전용, 이미 소프트 삭제된 응답만). 복구할 수 없다.
   const handleHardDeleteSingle = async (id: string) => {
     if (!selectedCollectionName) return;
@@ -354,7 +370,26 @@ function ExcelPageContent() {
         <Button type="primary" danger icon={<Trash2 size={14} />} size={isMobile ? "large" : "small"} block={isMobile}>영구 삭제</Button>
       </Popconfirm>
     );
-    if (isDeleted(record)) return hardDeleteButton || "-";
+    const restoreButton = isAdmin && (
+      <Popconfirm
+        title="복구하시겠습니까?"
+        onConfirm={() => handleRestoreSingle(record.id)}
+        okText="복구" cancelText="취소"
+      >
+        <Button type="primary" icon={<Undo2 size={14} />} size={isMobile ? "large" : "small"} block={isMobile}
+          style={{ backgroundColor: "#27ae60", borderColor: "#27ae60" }}>복구</Button>
+      </Popconfirm>
+    );
+    if (isDeleted(record)) {
+      return isAdmin ? (
+        <div style={isMobile
+          ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }
+          : { display: "inline-flex", flexDirection: "column", gap: 6 }}>
+          {restoreButton}
+          {hardDeleteButton}
+        </div>
+      ) : "-";
+    }
     return (
       <div style={isMobile
         ? { display: "grid", gridTemplateColumns: hardDeleteButton ? "1fr 1fr" : "1fr", gap: 8 }

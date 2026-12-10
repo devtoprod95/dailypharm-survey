@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { trackAction } from "../lib/tracker";
-import { isDeleted, softDelete } from "../lib/softDelete";
+import { isDeleted, softDelete, restoreDeleted } from "../lib/softDelete";
 import { formatDateTime } from "../lib/formatDate";
 import { useShowDeleted } from "../components/ShowDeletedToggle";
 import { useIsMobile } from "../lib/useIsMobile";
@@ -14,7 +14,7 @@ import {
   Card, Typography, Form, Input, Select, Button, Space, Spin, Tag,
   App, ConfigProvider, Empty, Popconfirm,
 } from "antd";
-import { Send, RefreshCw, MessageSquarePlus, Trash2, Lock, ShieldCheck, User } from "lucide-react";
+import { Send, RefreshCw, MessageSquarePlus, Trash2, Undo2, Lock, ShieldCheck, User } from "lucide-react";
 import RichTextEditor, { sanitizeHtml, isHtmlEmpty } from "../components/RichTextEditor";
 import { sendFeatureRequestNotice } from "../lib/telegram";
 
@@ -413,6 +413,19 @@ function FeatureRequestContent() {
     }
   };
 
+  // 복구(관리자 전용): deleted_at 만 지운다.
+  const handleRestore = async (id: string, title: string) => {
+    try {
+      await restoreDeleted(doc(db, COLLECTION, id));
+      trackAction("건의 복구", title);
+      msg.success("복구되었습니다.");
+      fetchList();
+    } catch (e) {
+      console.error(e);
+      msg.error("복구에 실패했습니다.");
+    }
+  };
+
   // 영구 삭제(관리자 전용, 이미 소프트 삭제된 건의만). 복구할 수 없다.
   const handleHardDelete = async (id: string, title: string) => {
     try {
@@ -620,6 +633,17 @@ function FeatureRequestContent() {
                           {isMobile
                             ? <Button danger block size="large" icon={<Trash2 size={14} />}>삭제</Button>
                             : <Button danger type="text" size="small" icon={<Trash2 size={14} />} />}
+                        </Popconfirm>
+                      )}
+                      {isAdmin && isDeleted(item) && (
+                        <Popconfirm
+                          title="복구하시겠습니까?"
+                          onConfirm={() => handleRestore(item.id, item.title)}
+                          okText="복구"
+                          cancelText="취소"
+                        >
+                          <Button type="primary" block={isMobile} size={isMobile ? "large" : "small"} icon={<Undo2 size={14} />}
+                            style={{ backgroundColor: "#27ae60", borderColor: "#27ae60" }}>복구</Button>
                         </Popconfirm>
                       )}
                       {isAdmin && (

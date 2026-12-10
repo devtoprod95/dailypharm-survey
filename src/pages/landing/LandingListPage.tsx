@@ -4,12 +4,12 @@ import { useNavigate } from "react-router-dom";
 import { collection, getDocs, doc, query, orderBy, writeBatch, deleteDoc } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { deleteImagesFromRepo } from "../../lib/github";
-import { isDeleted, softDelete } from "../../lib/softDelete";
+import { isDeleted, softDelete, restoreDeleted } from "../../lib/softDelete";
 import { formatDateTime } from "../../lib/formatDate";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useShowDeleted } from "../../components/ShowDeletedToggle";
 import { Table, Button, Space, Typography, Card, Tag } from "antd"; 
-import { Plus, Trash2, ExternalLink, ChevronLeft, ChevronRight } from "lucide-react"; 
+import { Plus, Trash2, Undo2, ExternalLink, ChevronLeft, ChevronRight } from "lucide-react"; 
 import LoadingOverlay from "../../components/LoadingOverlay";
 
 const { Title, Text } = Typography;
@@ -57,6 +57,19 @@ export default function LandingListPage() {
       alert("삭제 실패"); 
     } finally {
       setDeleting(false);
+    }
+  };
+
+  // 복구(관리자 전용): deleted_at 만 지운다. 소프트 삭제 때 아무것도 지우지 않았으므로 그대로 되돌아온다.
+  const handleRestore = async (id: string, name: string) => {
+    if (!window.confirm(`"${name}" 을(를) 복구하시겠습니까?`)) return;
+    try {
+      await restoreDeleted(doc(db, "survey_list", id));
+      trackAction("랜딩 복구", name);
+      alert("복구되었습니다.");
+      fetchList();
+    } catch (e) {
+      alert("복구 실패");
     }
   };
 
@@ -120,7 +133,22 @@ export default function LandingListPage() {
         영구 삭제
       </Button>
     );
-    return isDeleted(record) ? hardDeleteButton || "-" : (
+    const restoreButton = isAdmin && (
+      <Button block size={isMobile ? "large" : "middle"} type="primary" icon={<Undo2 size={14} />}
+        style={{ backgroundColor: "#27ae60", borderColor: "#27ae60" }}
+        onClick={(e) => { e.stopPropagation(); handleRestore(record.id, record.name); }}>
+        복구
+      </Button>
+    );
+    if (isDeleted(record)) {
+      return isAdmin ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
+          {restoreButton}
+          {hardDeleteButton}
+        </div>
+      ) : "-";
+    }
+    return (
       <div style={isMobile
         ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }
         : { display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>

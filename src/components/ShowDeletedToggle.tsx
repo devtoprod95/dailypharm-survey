@@ -18,10 +18,11 @@ export function useShowDeleted(): { showDeleted: boolean; toggle: ReactNode; isA
   }, []);
 
   const toggle = authed ? (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+    // label 로 감싸 글씨를 눌러도 토글된다. (모바일에서 누를 영역도 넓어짐)
+    <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer", userSelect: "none" }}>
       <Switch size="small" checked={on} onChange={setOn} />
       <span style={{ fontSize: 13, color: "#595959" }}>삭제된 항목 보기</span>
-    </span>
+    </label>
   ) : null;
 
   return { showDeleted: authed && on, toggle, isAdmin: authed };
